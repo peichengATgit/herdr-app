@@ -8,7 +8,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { hc, exec, home, readTextFile, theme, props, closeOverlay, openOverlay } from "herdr";
+import { hc, exec, home, readTextFile, theme, props, closeOverlay, openOverlay, shared } from "herdr";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
 
@@ -59,6 +59,9 @@ export default class MachineAdd extends View {
     this.input = InputState.new({ placeholder: "user@host" });
     this.input.on("change", (_e, cx) => { this.typed = this.input.value(); cx.notify(); });
     this.input.on("submit", (_e, cx) => this.add(this.typed, cx));
+    this.remoteInput = InputState.new({ placeholder: "Remote session", value: shared("herdr-gui.remote-session") ?? "" });
+    this.remoteInput.on("change", (_e, cx) => cx.notify());
+    this.remoteInput.on("submit", (_e, cx) => this.add(this.typed, cx));
     this.inputFocused = true;
     this.input.on("focus", (_e, cx) => { this.inputFocused = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.inputFocused = false; cx.notify(); });
@@ -104,11 +107,31 @@ export default class MachineAdd extends View {
 
   add(target, cx) {
     target = target.trim();
-    if (!target || this.state[target] === "adding") return;
+    if (!target || this.state[target] === "adding" || this.state[target] === "terminal" || this.isAdded(target)) return;
+    const session = this.remoteInput.value().trim() || shared("herdr-gui.remote-session") || "";
+    if (session && (!/^[a-zA-Z0-9_-]+$/.test(session) || session.length > 32)) {
+      this.state[target] = "Remote session must be 1–32 letters, digits, dashes, or underscores";
+      cx.notify(); return;
+    }
+    const sessionArgs = session ? ["--session", session] : [];
     this.state[target] = "adding";
     cx.notify();
     cx.spawn(async (cx) => {
-      const r = await hc(["machine", "add", target, "--json"]).catch((e) => ({ code: 1, stderr: String(e), stdout: "" }));
+      // Read again before adding: the dialog may have opened before its list
+      // loaded, or another window may have added this connection meanwhile.
+      try {
+        const listed = await hc(["machine", "ls", "--json"]);
+        if (listed.code !== 0) throw new Error("Could not inspect saved connections");
+        const machines = JSON.parse(listed.stdout).machines;
+        if (!Array.isArray(machines) || machines.some(m => !m || typeof m !== "object")) throw new Error("Invalid machine list");
+        if (machines.some(m => [m.target, m.name, m.host].includes(target))) {
+          this.added = machines.filter(m => !m.temporary);
+          delete this.state[target]; cx.notify(); return;
+        }
+      } catch (e) {
+        this.state[target] = String(e); cx.notify(); return;
+      }
+      const r = await hc(["machine", "add", target, "--json", ...sessionArgs]).catch((e) => ({ code: 1, stderr: String(e), stdout: "" }));
       let why = null;
       try {
         why = r.code === 0 ? null : (JSON.parse(r.stdout || r.stderr).error ?? { message: (r.stderr || r.stdout).trim() });
@@ -123,7 +146,7 @@ export default class MachineAdd extends View {
         await this.checkMac(target);
       } else if (["hc_missing", "incompatible", "login_needed", "auth_failed", "host_key"].includes(why.kind) || /password|passphrase|host key|permission denied|login/i.test(why.message ?? "")) {
         this.state[target] = "terminal";
-        await this.inTerminal(target);
+        await this.inTerminal(target, sessionArgs);
       } else this.state[target] = why.message || "it didn't work";
       await this.refresh();
       cx.notify();
@@ -191,14 +214,14 @@ export default class MachineAdd extends View {
   }
 
   // The same add in a terminal, for what only the person can answer.
-  async inTerminal(target) {
-    const r = await hc(["run", "--bg", "--json", "--no-parent", "--name", `add-${target.replace(/[^a-z0-9_-]/gi, "-").toLowerCase()}`.slice(0, 32), "--", "hc", "machine", "add", target]).catch(() => null);
+  async inTerminal(target, sessionArgs = []) {
+    const r = await hc(["run", "--bg", "--json", "--no-parent", "--name", `add-${target.replace(/[^a-z0-9_-]/gi, "-").toLowerCase()}`.slice(0, 32), "--", "hc", "machine", "add", target, ...sessionArgs]).catch(() => null);
     let address = null;
     try {
       address = r?.code === 0 ? JSON.parse(r.stdout).address : null;
     } catch {}
     if (!address) {
-      this.state[target] = "Couldn't open a terminal for it. Run `hc machine add " + target + "` in one.";
+      this.state[target] = "Couldn't open a terminal for it. Retry Add when a terminal is available.";
       return;
     }
     openOverlay({
@@ -324,6 +347,12 @@ export default class MachineAdd extends View {
           .text_color(t.muted)
           .child("A VPS, a Mac mini, a box at home: Herdr reaches it over ssh, and agents there keep running while your laptop sleeps."),
       )
+      .child(v_flex().pt(12).gap(6)
+        .child(div().text_size(11.5).text_color(t.dim).child("Remote session for new connections"))
+        .child(Input.new(this.remoteInput).h(32).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(13))
+        .child(div().text_size(12).text_color(t.muted).child(shared("herdr-gui.remote-session")
+          ? "Separate terminals for this GUI session. Use the same name in another session to share. Saved connections stay unchanged."
+          : "Leave empty for the server's default session, or choose a name to separate its terminals.")))
       .child(div().pt(16).pb(6).text_size(11.5).font_medium().text_color(t.dim).child(hosts.length ? "From your ssh config" : "Your ssh config lists no hosts"))
       .child(
         v_flex()

@@ -165,6 +165,15 @@ the highlighted line shows where it will land.
   `setAgentOrder(list.map(a => a.address))` on render so `agent.next` /
   `agent.prev` follow its list.
 
+## Remote sessions in launcher-managed windows
+
+The Add machine dialog uses shared `"herdr-gui.remote-session"` as its default remote core session
+when set by the GUI launcher. This keeps new remote terminals and spaces separate for each GUI
+session. Its Remote session field can explicitly select a shared session; use `default` to select
+the server's default. Interactive SSH setup uses the same selection. Without a launcher default,
+an empty field retains the native app's server-default behavior. Existing machine entries and
+reconnects retain their saved sessions; changing this default does not migrate running terminals.
+
 ## Layouts: `layouts/<name>.json`
 
 Each file is one whole window. `layout.switch` (`ctrl-shift-l`) cycles

@@ -36,6 +36,12 @@ pins it to that folder and descendants, saved per space even when panes or worki
 folders change. "Whole repository" clears the pin. Directory scope disables Commit;
 whole-repository Commit stages all repository changes.
 
+Launcher-managed GUI windows default new remote machine connections to their own stable remote
+core session. Add machine shows the session and allows an explicit shared session (`default`
+selects the server's default). Existing connections and terminals stay on their saved sessions.
+The launcher supplies this default through shared `herdr-gui.remote-session`; ordinary native
+windows without it keep the existing server-default behavior.
+
 ## Show something when asked
 
 New spaces and tabs are shown immediately: only create them when asked.
