@@ -9,7 +9,6 @@ use gpui::*;
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::collections::HashMap;
 use crate::links;
@@ -133,11 +132,18 @@ thread_local! {
     static OUTPUT_CLOCK: RefCell<Vec<WeakEntity<TerminalView>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The window's frame number, counted where the window renders.
-static FRAME: AtomicU64 = AtomicU64::new(0);
+crate::session::session_local! {
+    /// Each session owns one window. Another window's draw must not make
+    /// this window's visible terminals look hidden and suppress their echo.
+    static FRAME: Cell<u64> = Cell::new(0);
+}
+
+fn frame() -> u64 {
+    FRAME.with(Cell::get)
+}
 
 pub fn next_frame() {
-    FRAME.fetch_add(1, Ordering::Relaxed);
+    FRAME.with(|frame| frame.set(frame.get().wrapping_add(1)));
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -483,7 +489,7 @@ impl TerminalView {
         // Output in a terminal nobody sees doesn't redraw the window; it's
         // drawn fresh when shown again. Nor does output that changed nothing
         // on screen (an agent spinning its title).
-        if self.shown_in.get() == FRAME.load(Ordering::Relaxed) && self.grid.borrow_mut().vt.shows_change() {
+        if self.shown_in.get() == frame() && self.grid.borrow_mut().vt.shows_change() {
             self.redraw_soon(cx);
         }
         open
@@ -517,7 +523,7 @@ impl TerminalView {
 
     /// The window puts this terminal on screen in the frame it's building.
     pub fn mark_shown(&self) {
-        self.shown_in.set(FRAME.load(Ordering::Relaxed));
+        self.shown_in.set(frame());
     }
 
     /// Sizes a terminal that isn't on screen as its pane would be (`AppWindow::fit_hidden_tabs`).
@@ -526,7 +532,7 @@ impl TerminalView {
     }
 
     pub fn on_screen_this_frame(&self) -> bool {
-        self.shown_in.get() == FRAME.load(Ordering::Relaxed)
+        self.shown_in.get() == frame()
     }
 
     fn send(&self, bytes: &[u8]) {
@@ -719,7 +725,7 @@ impl TerminalView {
                 if !this.search_open {
                     return None;
                 }
-                if this.shown_in.get() != FRAME.load(Ordering::Relaxed) {
+                if this.shown_in.get() != frame() {
                     return Some(Duration::from_millis(250));
                 }
                 if this.search_query.is_empty() {
@@ -906,7 +912,7 @@ impl TerminalView {
                 cx.background_executor().timer(Duration::from_millis(50)).await;
                 let keep = this.update(cx, |this, cx| {
                     if !this.selecting { return false; }
-                    if this.shown_in.get() != FRAME.load(Ordering::Relaxed) {
+                    if this.shown_in.get() != frame() {
                         this.finish_selection(None, cx);
                         return false;
                     }
@@ -2165,6 +2171,35 @@ impl Focusable for TerminalView {
 mod tests {
     use super::{ScrollTarget, pages_to_lines, scroll_target};
     use serde_json::{Value, json};
+
+    #[gpui::test]
+    fn another_session_frame_keeps_visible_terminal_output_live(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        use std::{collections::BTreeMap, sync::Arc};
+        let first = Arc::new(crate::session::Session::new("/scratch/input-first".into(), BTreeMap::new()));
+        let second = Arc::new(crate::session::Session::new("/scratch/input-second".into(), BTreeMap::new()));
+        let terminal = {
+            let _owner = first.enter();
+            super::next_frame();
+            let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx));
+            terminal.update(cx, |terminal, _| terminal.mark_shown());
+            terminal
+        };
+        {
+            let _other = second.enter();
+            for _ in 0..3 { super::next_frame(); }
+        }
+        let _owner = first.enter();
+        terminal.update(cx, |terminal, cx| {
+            assert!(terminal.on_screen_this_frame(), "another session's redraw hid this terminal");
+            // Echo must request a repaint even after a different window draws.
+            terminal.ingest(vec![crate::hc::Stream::Data(b"typed text".to_vec())], cx);
+        });
+        assert!(super::OUTPUT_CLOCK.with(|clock| clock.borrow().iter().any(|view| view.entity_id() == terminal.entity_id())),
+            "visible terminal output did not schedule a redraw");
+        super::next_frame();
+        terminal.update(cx, |terminal, _| assert!(!terminal.on_screen_this_frame(), "an omitted terminal in its own window must still be hidden"));
+    }
 
     #[gpui::test]
     fn terminal_release_ends_window_text_selection(cx: &mut gpui::TestAppContext) {

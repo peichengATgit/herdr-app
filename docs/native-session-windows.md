@@ -48,6 +48,10 @@ explicit GUI-only close. Other session windows stay open. The closed session ret
 Dock session list and can reopen with its core terminals intact. Save editor buffers before
 closing; GUI plugin lifetime ends with the window. Hide Herdr still hides the entire app.
 
+Terminal visibility epochs are local to the owning session window. Rendering another window
+must not mark a visible terminal hidden: output notifications, incremental search, and selection
+scrolling consult the owning window's epoch so typing echo can repaint immediately.
+
 ## Validation
 
 Run `python3 scripts/test-session-scope.py` for the production build and focused state, callback,
