@@ -2525,9 +2525,9 @@ mod tests {
 
     #[test]
     fn remote_links_join_a_final_segment_followed_by_a_comma() {
-        let directory = "records/development/uds_xport_uho/";
-        let filename = "umts_uds_uho9_lifecycle_coverage_plan.md";
-        let prefix = "I recorded U9-32 coverage for Ian (";
+        let directory = "records/development/sample_module/";
+        let filename = "example_lifecycle_coverage_plan.md";
+        let prefix = "I recorded coverage for the review (";
         let first = format!("{prefix}{directory}");
         let expected = format!("{directory}{filename}");
         let find = |text: &str, at: usize, joined: bool| crate::links::find_remote(text, at, joined);
@@ -2560,7 +2560,7 @@ mod tests {
             }).collect(),
             wraps: false,
         };
-        let first = row("  records/development/uds_xport_uho/");
+        let first = row("  records/development/sample_module/");
         for text in ["  , covering:", "  segment,other.md", "    nested/file.md,"] {
             assert!(!first.continues_path(&row(text), 100), "unexpected continuation: {text}");
         }

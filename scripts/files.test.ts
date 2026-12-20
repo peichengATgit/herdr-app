@@ -209,12 +209,12 @@ test("the tab bar reveals Files once for each new link request", async () => {
 test("remote link requests keep their machine for absolute paths and positions", async () => {
   const h = filesHarness();
   h.tree.hidden = false;
-  h.request({ id: "remote", space: "s1", machine: "sjc-ads-1046", path: "/nobackup/project/Makefile", line: 19, column: 3 });
+  h.request({ id: "remote", space: "s1", machine: "build-host", path: "/nobackup/project/Makefile", line: 19, column: 3 });
   h.files.openRequested(h.cx);
   await Promise.all(h.pending);
-  expect(h.reads).toEqual([["/nobackup/project/Makefile", { on: "sjc-ads-1046" }]]);
+  expect(h.reads).toEqual([["/nobackup/project/Makefile", { on: "build-host" }]]);
   expect(h.files.position).toEqual({ line: 19, column: 3 });
-  expect(h.files.fileMachine).toBe("sjc-ads-1046");
+  expect(h.files.fileMachine).toBe("build-host");
 });
 
 test("identical paths on different machines cannot reuse a stale preview", async () => {
