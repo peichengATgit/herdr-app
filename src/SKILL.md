@@ -29,7 +29,9 @@ that location. Relative paths use the terminal's working folder, on its machine.
 Remote paths spanning multiple rows can be clicked on any segment. Remote links are read
 through that machine's connection, never from a same-named
 local path. Layouts without Files use the system opener for local files and
-report that remote links need Files. Web links use the system browser.
+report that remote links need Files. Web links use the system browser. A replacement
+mod in the layout block with id `files` also receives remote file-link requests.
+Local clicks retain their existing system opener when the built-in browser is absent.
 
 The Changes panel defaults to the whole repository. "Use current pane directory"
 pins it to that folder and descendants, saved per space even when panes or working

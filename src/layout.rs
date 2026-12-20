@@ -458,6 +458,15 @@ impl Node {
         }
     }
 
+    /// Remote links can use a replacement mod occupying the Files slot.
+    /// Hidden slots remain eligible so the controller can reveal them. Local
+    /// clicks retain their system opener unless the built-in browser exists.
+    pub fn has_files_panel(&self, remote: bool) -> bool {
+        self.walk().into_iter().any(|node| {
+            matches!(node.content(), Some(Content::Mod { name, .. }) if name == "files" || (remote && node.id == "files"))
+        })
+    }
+
     pub fn terminal(&self) -> Option<&str> {
         match self.content() {
             Some(Content::Terminal { terminal }) => Some(terminal),
@@ -728,6 +737,32 @@ pub fn snap(x: f32, y: f32, w: f32, h: f32) -> (Edge, Align) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_links_recognize_builtin_and_replacement_files_panels() {
+        let node = |value| serde_json::from_value::<Node>(value).unwrap();
+        let builtin = node(serde_json::json!({"type":"block","id":"custom-id","content":{"mod":"files"}}));
+        assert!(builtin.has_files_panel(false));
+        assert!(builtin.has_files_panel(true));
+        // A plugin replaces the Files slot, inside a hidden/unselected panel.
+        let plugin = node(serde_json::json!({"type":"column","children":[
+            {"type":"stack","hidden":true,"active":"changes","children":[
+                {"type":"block","id":"files","content":{"mod":"custom-browser"}},
+                {"type":"block","id":"changes","content":{"mod":"changes"}}
+            ]}
+        ]}));
+        assert!(plugin.has_files_panel(true));
+        assert!(!plugin.has_files_panel(false));
+        for other in [
+            serde_json::json!({"type":"block","id":"sync","content":{"mod":"custom-browser"}}),
+            serde_json::json!({"type":"block","id":"files","content":{"terminal":"t1"}}),
+            serde_json::json!({"type":"column","id":"files","children":[]}),
+        ] {
+            let other = node(other);
+            assert!(!other.has_files_panel(false));
+            assert!(!other.has_files_panel(true));
+        }
+    }
 
     #[test]
     fn floats_snap_to_the_nearest_edge_and_third() {

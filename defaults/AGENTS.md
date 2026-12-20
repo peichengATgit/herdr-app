@@ -205,7 +205,11 @@ including early breaks at slashes. Clicking any segment opens the full path. Rem
 through the source connection; Files names the machine
 and reports missing files or connection errors. Remote paths are never checked
 on this computer. Layouts without Files use the system opener for local paths;
-remote file links need a Files panel. Web links use the system browser.
+remote file links need a Files panel. Web links use the system browser. A replacement mod
+in the block with id `files` is recognized for remote file links too; it must consume shared
+`files.open` requests and provide their previews. Hidden slots are eligible so their
+controller can reveal them on a click. Local clicks retain their system opener when the
+built-in browser is absent.
 
 **Herdr's own layouts and mods are read-only.** They are replaced whole
 on every start. Use settings.json for look (fonts, sizes, theme, colors,

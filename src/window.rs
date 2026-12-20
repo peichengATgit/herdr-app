@@ -1412,10 +1412,7 @@ impl AppWindow {
                 TerminalEvent::Peek(address) => this.peek_terminal(address, window, cx),
                 TerminalEvent::OpenFile { path, line, column, machine } => {
                     // The core forwards the click; the shipped mods own panel presentation.
-                    let has_files = this.chrome.walk().iter().any(|node| {
-                        matches!(node.content(), Some(Content::Mod { name, .. }) if name == "files")
-                    });
-                    if has_files {
+                    if this.chrome.has_files_panel(machine.is_some()) {
                         mods::set_shared("files.open".into(), json!({
                             "id": mods::new_overlay_id(), "path": path,
                             "line": line, "column": column, "machine": machine,
