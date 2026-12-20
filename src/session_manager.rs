@@ -136,14 +136,7 @@ fn close(name: &str, home: Option<&std::path::Path>, cx: &mut App) -> Value {
         let _session = session.enter();
         if let Some(main) = window.downcast::<crate::window::AppWindow>() {
             let _ = main.update(cx, |this, window, cx| {
-                this.drain_documents(window, cx);
-                this.close_mods_now(
-                    std::time::Instant::now() + std::time::Duration::from_millis(250),
-                    window,
-                    cx,
-                );
-                crate::place::save(window, cx);
-                crate::mods::finish_shared();
+                this.prepare_close(window, cx);
                 window.remove_window();
             });
         } else {

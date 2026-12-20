@@ -551,18 +551,9 @@ impl AppWindow {
         }));
         let closing = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            // macOS: the red button hides the app instead, so alerts keep ringing;
-            // the Dock icon or a new launch brings it back, Cmd+Q quits.
-            if cfg!(target_os = "macos") {
-                cx.hide();
-                return false;
-            }
-            let _ = closing.update(cx, |this, cx| {
-                this.drain_documents(window, cx);
-                this.close_mods_now(std::time::Instant::now() + Duration::from_millis(250), window, cx);
-            });
-            crate::place::save(window, cx);
-            mods::finish_shared();
+            // Close only this window. Hiding the application here would hide
+            // every session window in the shared macOS GUI process.
+            let _ = closing.update(cx, |this, cx| this.prepare_close(window, cx));
             true
         });
         settings::install_themes();
@@ -1304,6 +1295,14 @@ impl AppWindow {
         {
             runtime.close(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx).detach();
         }
+    }
+
+    /// Save and release this GUI window without stopping its core terminals.
+    pub(crate) fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drain_documents(window, cx);
+        self.close_mods_now(std::time::Instant::now() + Duration::from_millis(250), window, cx);
+        crate::place::save(window, cx);
+        mods::finish_shared();
     }
 
     pub(crate) fn close_mods_now(&self, deadline: std::time::Instant, window: &mut Window, cx: &mut Context<Self>) {
@@ -5304,6 +5303,22 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::new(crate::hc::offline(), requests, window, cx));
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
+    }
+
+    #[test]
+    fn native_close_allows_the_selected_window_to_close() {
+        in_own_process("native_close_is_window_local");
+    }
+
+    #[gpui::test]
+    fn native_close_is_window_local(cx: &mut gpui::TestAppContext) {
+        if !running_alone("native_close_is_window_local") {
+            return;
+        }
+        let (_view, cx) = open_window(cx, "empty", "", serde_json::json!({
+            "id": "main", "type": "block", "content": { "tab": "active" }
+        }));
+        assert!(cx.simulate_close(), "the native close callback must allow closing instead of hiding the app");
     }
 
     #[test]

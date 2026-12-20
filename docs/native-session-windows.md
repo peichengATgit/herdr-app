@@ -43,7 +43,10 @@ The optional launcher probes native host support. Released apps that reject the 
 retain process-per-session behavior. Shared-host listing and stop use the native protocol; even
 `--force` never signals a shared PID. A host that cannot be inspected blocks destructive session
 operations. GUI-only close preserves core terminals; launcher stop also stops that session's core.
-The macOS red button keeps its previous app-hiding behavior to preserve editor/plugin lifetime.
+The macOS red button closes only its window, using the same save and plugin cleanup as an
+explicit GUI-only close. Other session windows stay open. The closed session returns to the
+Dock session list and can reopen with its core terminals intact. Save editor buffers before
+closing; GUI plugin lifetime ends with the window. Hide Herdr still hides the entire app.
 
 ## Validation
 

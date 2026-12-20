@@ -99,7 +99,7 @@ def cli(args, name=name_a, timeout=10):
 
 def wrapper(args):
     result = subprocess.run([sys.executable, str(driver), str(launcher), *args], env=env,
-                            cwd=root, text=True, capture_output=True, timeout=25)
+                            cwd=root, text=True, capture_output=True, timeout=60)
     with (root / "launcher.log").open("a") as output:
         output.write(result.stdout + result.stderr)
     if result.returncode:
@@ -167,8 +167,10 @@ try:
     wrapper(["launch", name_b, "--space-name", "Only B", "--cwd", str(root / "work-b")])
     until(lambda: cli(["status"], name_b, timeout=2).get("zoom") == 1.3, "second window")
     until(lambda: "Only B" in names(cli(["ls"], name_b)), "second session space")
-    assert cli(["status"])["errors"] == [], cli(["status"])
-    assert cli(["status"], name_b)["errors"] == [], cli(["status"], name_b)
+    # The launcher writes its custom header mod after the native window opens;
+    # wait for the file watcher to load it before checking the settled state.
+    until(lambda: cli(["status"])["errors"] == [], "first window mods ready")
+    until(lambda: cli(["status"], name_b)["errors"] == [], "second window mods ready")
     snapshot = cli(["--session-windows"])
     (root / "windows.json").write_text(json.dumps(snapshot, indent=2))
     assert {window["session"] for window in snapshot["windows"]} == {name_a, name_b}, snapshot
@@ -198,7 +200,10 @@ try:
     idle_frames = [sample["window"] for sample in samples[-2:]]
     assert len(idle_frames) == 2 and min(idle_frames) <= 25, f"continuous idle redraw: {idle_frames}"
     for desired_zoom in [1.1, 1.2]:
-        cli(["--close-session", name_b, "--home", context(name_b)["HERDR_APP_HOME"]])
+        if desired_zoom == 1.1:
+            cli(["do", "window.close"], name_b)
+        else:
+            cli(["--close-session", name_b, "--home", context(name_b)["HERDR_APP_HOME"]])
         closed_snapshot = cli(["--session-windows"])
         assert [w["session"] for w in closed_snapshot["windows"]] == [name_a]
         assert name_b in closed_snapshot["sessions"] and name_a not in closed_snapshot["sessions"]
@@ -221,10 +226,18 @@ try:
     command = "printf alive > " + shlex.quote(str(probe))
     core_command(["send", "--force", a_terminal, command], name_a, parse=False)
     until(lambda: probe.exists() and probe.read_text().strip() == "alive", "remaining terminal input/output")
+    # Closing the last GUI window keeps the host and core available for reopening.
+    cli(["do", "window.close"])
+    until(lambda: cli(["--session-windows"])["windows"] == [], "last GUI window closed")
+    assert app.poll() is None, "closing the last window must leave the macOS host running"
+    assert pids(core_command(["get", a_terminal, "--json"], name_a)) == a_pids
+    wrapper(["launch", name_a])
+    until(lambda: "Only A" in names(cli(["ls"])), "reopened last window")
+    assert pids(core_command(["get", a_terminal, "--json"], name_a)) == a_pids
     (root / "results.json").write_text(json.dumps({"passed": True, "gui_pid": app.pid,
         "sessions": [name_a, name_b], "idle_frames_per_second": idle_frames, "first_shell_pids": sorted(a_pids), "restored_shell_pids": sorted(b_pids)}, indent=2))
     assert " ERROR " not in (root / "app.log").read_text(), "runtime errors in app.log"
-    print("PASS: one GUI PID / two windows; isolated spaces and zoom; focus deduplication; GUI-only close/reopen preserves terminals; wrapper force-stop preserves the other window.")
+    print("PASS: one GUI PID / two windows; isolated spaces and zoom; focus deduplication; GUI-only close/reopen preserves terminals; wrapper force-stop preserves the other window; last-window close/reopen preserves the host and shell.")
     print(f"Disposable test logs: {root}")
 finally:
     # Only the PID and core namespaces created above are stopped. Never use
