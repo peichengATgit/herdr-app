@@ -247,6 +247,8 @@ export function commands(): { name: string; args: { name: string; required: bool
  *  the system draws no window buttons, so draw them (`window.minimize`, `window.maximize`,
  *  `window.close`); on macOS the traffic lights always stay. Live. */
 export function window(): {
+  /** Native window title, including the session name in hosted session windows. */
+  title: string;
   platform: "linux" | "macos" | "windows";
   titlebar: "system" | "none";
   buttons: boolean;

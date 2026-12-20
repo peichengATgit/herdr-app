@@ -177,7 +177,8 @@ read-only JSON model; `--close-session <name>` closes its GUI window while keepi
 The default profile uses `~/.config/herdr-app`; named profiles use `~/.config/herdr-app-<name>`
 and their existing separate core configuration and state. Settings, keys, mods, shared storage,
 view state, file operations and core connections follow the owning session. Existing saved
-sessions are reused. The red button closes only its window; its session remains available in
+sessions are reused. The built-in header displays the native session title (`window().title`),
+including `default` for the default profile. The red button closes only its window; its session remains available in
 the Dock menu. Save editor buffers first: GUI plugins close, while backend terminals keep
 running. Quit closes all GUI windows and keeps backend terminals running.
 

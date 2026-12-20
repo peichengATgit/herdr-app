@@ -278,6 +278,20 @@ fn shipped_initial_descriptions(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn brand_displays_native_session_title_with_legacy_fallback(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    for title in [None, Some("Herdr - work"), Some("Herdr - default")] {
+        let mut values = fixture(true, props(), updates("current", "current"));
+        let mut window = json!({"platform":"macos","titlebar":"none","fullscreen":false,"buttons":false});
+        if let Some(title) = title { window["title"] = json!(title); }
+        values.insert("window".into(), window);
+        let tree = describe_with_values(cx, &staged, "mods/workspace-chrome", values, None).unwrap();
+        assert!(tree.contains(title.unwrap_or("Herdr")), "title={title:?}: {tree}");
+    }
+}
+
+#[gpui::test]
 fn brand_leaves_room_for_macos_traffic_lights_only_outside_full_screen(cx: &mut TestAppContext) {
     cx.update(gpui_shell::init);
     let staged = Staged::new();

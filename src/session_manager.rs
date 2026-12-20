@@ -29,7 +29,7 @@ pub fn record(window: AnyWindowHandle, cx: &mut App) {
         return;
     }
     let session = crate::session::current();
-    let title = format!("Herdr — {}", session_profiles::name(&session));
+    let title = format!("Herdr - {}", session_profiles::name(&session));
     let _ = window.update(cx, |_, window, _| window.set_window_title(&title));
     cx.global_mut::<Windows>().windows.insert(
         session.app_home().to_path_buf(),

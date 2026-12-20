@@ -49,6 +49,7 @@ saved sessions without an open window and open windows labeled by session. New W
 an optional name; blank uses `default`. Opening an already-open session focuses its window.
 The native app provides this without a launcher. Each session keeps its own settings, mods,
 shared storage, core connection and control socket; saved profile directories are reused.
+The built-in header shows `Herdr - <session>` (including `default`), matching its native title.
 The red button closes only its window; the session remains available in the Dock menu.
 Save editor buffers before closing: GUI plugins close, while core terminals keep running.
 Quit closes all GUI windows; core terminals keep running.
