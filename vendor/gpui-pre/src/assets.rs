@@ -11,6 +11,10 @@ use std::{
 
 /// A source of assets for this app to use.
 pub trait AssetSource: 'static + Send + Sync {
+    /// A stable identity that `load` accepts even on another thread. HERDR:
+    /// session-owned assets must be qualified before entering a shared cache.
+    fn cache_key(&self, path: &str) -> SharedString { path.to_owned().into() }
+
     /// Load the given asset from the source path.
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>>;
 

@@ -1162,8 +1162,19 @@ enum InputModality {
     Touch,
 }
 
+/// Application-owned state to enter around a window's callbacks and drawing.
+/// HERDR: windows in one application may belong to different session homes.
+/// The returned token is dropped on unwind, so thread state can use RAII.
+pub trait WindowUpdateScope: std::fmt::Debug {
+    /// Enter the owning context; return a token retaining the previous context.
+    fn enter(&self, cx: &mut App) -> Box<dyn std::any::Any>;
+    /// Restore the context and any application-wide UI resources it selected.
+    fn exit(&self, token: Box<dyn std::any::Any>, cx: &mut App);
+}
+
 /// Holds the state for a specific window.
 pub struct Window {
+    pub(crate) update_scope: Option<Rc<dyn WindowUpdateScope>>,
     pub(crate) handle: AnyWindowHandle,
     pub(crate) invalidator: WindowInvalidator,
     pub(crate) removed: bool,
@@ -1523,6 +1534,12 @@ fn default_bounds(display_id: Option<DisplayId>, cx: &mut App) -> WindowBounds {
 }
 
 impl Window {
+    /// Select application-owned context for this window's callbacks and draws.
+    /// HERDR: does not affect windows that do not install a scope.
+    pub fn set_update_scope(&mut self, scope: Rc<dyn WindowUpdateScope>) {
+        self.update_scope = Some(scope);
+    }
+
     pub(crate) fn new(
         handle: AnyWindowHandle,
         options: WindowOptions,
@@ -2066,6 +2083,7 @@ impl Window {
         platform_window.map_window().unwrap();
 
         Ok(Window {
+            update_scope: None,
             handle,
             invalidator,
             removed: false,
@@ -4925,6 +4943,7 @@ impl Window {
         let element_opacity = self.element_opacity();
         let bounds = self.snap_bounds(bounds);
 
+        let path = if data.is_none() { cx.asset_source().cache_key(&path) } else { path };
         let params = RenderSvgParams {
             path,
             size: bounds.size.map(|pixels| {

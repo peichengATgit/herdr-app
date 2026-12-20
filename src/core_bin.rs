@@ -9,13 +9,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod cli_link;
-
-static BIN: OnceLock<PathBuf> = OnceLock::new();
 
 #[cfg(target_os = "macos")]
 pub fn install_cli_link() {
@@ -31,22 +28,13 @@ pub fn install_cli_link() {
 
 /// The core the app runs (`hc` until one is found).
 pub fn path() -> PathBuf {
-    BIN.get().cloned().unwrap_or_else(|| PathBuf::from("hc"))
+    crate::session::current().core()
 }
 
-/// Uses this core from now on, and puts its folder first on PATH so mods'
-/// `hc()` and anything the app runs find the same one.
+/// Uses this core for the owning session; child commands get its directory
+/// first on PATH without mutating another window's process environment.
 pub fn use_core(bin: PathBuf) {
-    if let Some(dir) = bin.parent() {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let mut dirs: Vec<PathBuf> = vec![dir.to_path_buf()];
-        dirs.extend(std::env::split_paths(&path).filter(|d| d != dir));
-        if let Ok(joined) = std::env::join_paths(dirs) {
-            // SAFETY: set once at start, before other threads read the environment.
-            unsafe { std::env::set_var("PATH", joined) };
-        }
-    }
-    let _ = BIN.set(bin);
+    crate::session::current().use_core(bin);
 }
 
 /// Finder and Dock launches don't inherit the person's shell PATH.
@@ -56,7 +44,7 @@ pub fn fill_path() {
         return;
     }
     let home = crate::mods::home();
-    let current = std::env::var_os("PATH").unwrap_or_default();
+    let current = crate::session::var_os("PATH").unwrap_or_default();
     if let Some(path) = merged_path(login_shell_path().as_deref(), &usual_dirs(&home)[..3], &current) {
         // SAFETY: called at startup, before other threads read the environment.
         unsafe { std::env::set_var("PATH", path) };
@@ -88,11 +76,11 @@ pub fn find(configured: Option<&str>) -> Option<PathBuf> {
         return Some(found);
     }
     // Tests: HERDR_CORE_DIRS replaces every place Herdr would look.
-    if let Some(dirs) = std::env::var_os("HERDR_CORE_DIRS") {
+    if let Some(dirs) = crate::session::var_os("HERDR_CORE_DIRS") {
         return pick(std::env::split_paths(&dirs).flat_map(|d| names(&d)).collect());
     }
     // The quick places first; the login shell (slow) only if they have none.
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = crate::session::var_os("PATH").unwrap_or_default();
     let quick: Vec<PathBuf> = dirs_on(&path).chain(usual_dirs(&home)).flat_map(|d| names(&d)).collect();
     pick(quick).or_else(|| pick(dirs_on(&login_shell_path()?).flat_map(|d| names(&d)).collect()))
 }
@@ -117,7 +105,7 @@ fn dirs_on(path: &std::ffi::OsStr) -> impl Iterator<Item = PathBuf> + '_ {
 /// (~/.local/bin), Homebrew, mise, Nix, cargo.
 fn usual_dirs(home: &Path) -> Vec<PathBuf> {
     if cfg!(windows) {
-        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData/Local"));
+        let local = crate::session::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData/Local"));
         return vec![local.join("Programs/herdr-core"), home.join(".cargo/bin")];
     }
     let mut dirs = vec![
@@ -142,8 +130,10 @@ fn login_shell_path() -> Option<std::ffi::OsString> {
     if cfg!(windows) {
         return None;
     }
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let mut child = Command::new(shell)
+    let shell = crate::session::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let mut command = Command::new(shell);
+    if let Some(session) = crate::session::active() { session.configure(&mut command); }
+    let mut child = command
         .args(["-lc", "printf %s \"$PATH\""])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -170,7 +160,7 @@ fn login_shell_path() -> Option<std::ffi::OsString> {
 /// Installs the core's latest release with its own installer (into
 /// ~/.local/bin, or HC_INSTALL_DIR), then finds it. Err: what went wrong.
 pub fn install() -> Result<PathBuf, String> {
-    let releases = std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| "https://releases.herdr.dev".into());
+    let releases = crate::session::var("HERDR_RELEASES_URL").unwrap_or_else(|_| "https://releases.herdr.dev".into());
     let mut cmd = if cfg!(windows) {
         let mut c = crate::spawn::command("powershell");
         c.args(["-NoProfile", "-Command", &format!("irm {releases}/core/install.ps1 | iex")]);
@@ -186,7 +176,7 @@ pub fn install() -> Result<PathBuf, String> {
         return Err(if err.is_empty() { "the installer failed".into() } else { err });
     }
     let home = crate::mods::home();
-    let dir = std::env::var_os("HC_INSTALL_DIR").map(PathBuf::from).unwrap_or_else(|| {
+    let dir = crate::session::var_os("HC_INSTALL_DIR").map(PathBuf::from).unwrap_or_else(|| {
         if cfg!(windows) {
             usual_dirs(&home).remove(0)
         } else {
@@ -259,7 +249,7 @@ fn ensure_core_bundle(version: &str) -> Result<(), String> {
     if !official {
         return Ok(());
     }
-    let releases = std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| "https://releases.herdr.dev".into());
+    let releases = crate::session::var("HERDR_RELEASES_URL").unwrap_or_else(|_| "https://releases.herdr.dev".into());
     let mut cmd = crate::spawn::command("sh");
     cmd.args([
         "-c",

@@ -91,7 +91,12 @@ pub struct CoreInfo {
     pub error: Option<String>,
 }
 
-static CORE: Mutex<CoreInfo> = Mutex::new(CoreInfo { version: None, managed: None, ready: None, updating: false, error: None });
+static CORE: Mutex<Option<std::collections::HashMap<PathBuf, CoreInfo>>> = Mutex::new(None);
+fn empty_core() -> CoreInfo { CoreInfo { version: None, managed: None, ready: None, updating: false, error: None } }
+fn with_core<R>(f: impl FnOnce(&mut CoreInfo) -> R) -> R {
+    let mut cores = CORE.lock().unwrap();
+    f(cores.get_or_insert_with(Default::default).entry(crate::mods::app_dir()).or_insert_with(empty_core))
+}
 /// When the last check succeeded (unix seconds); a failed check clears it.
 static CHECKED: Mutex<Option<u64>> = Mutex::new(None);
 /// "Check now" wakes the checker early.
@@ -101,12 +106,13 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 static CHECKING: AtomicBool = AtomicBool::new(false);
 
 pub fn core() -> CoreInfo {
-    CORE.lock().unwrap().clone()
+    with_core(|core| core.clone())
 }
 
 /// What the connected core says about itself (on connect and every reconnect).
 pub fn set_core(version: Option<String>, managed: Option<String>) {
-    let mut c = CORE.lock().unwrap();
+    let mut core_sessions = CORE.lock().unwrap();
+    let c = core_sessions.get_or_insert_with(Default::default).entry(crate::mods::app_dir()).or_insert_with(empty_core);
     if let (Some(have), Some(ready)) = (&version, &c.ready)
         && !newer(ready, have)
     {
@@ -161,7 +167,7 @@ pub fn start() {
     }
     RUNNING.store(true, Ordering::Relaxed);
     CHECKING.store(true, Ordering::Relaxed);
-    std::thread::spawn(move || {
+    crate::session::thread(move || {
         sleep(Duration::from_secs(10));
         loop {
             CHECKING.store(true, Ordering::Relaxed);
@@ -182,10 +188,15 @@ pub fn start() {
                     }
                 }
             }
-            if core && let Err(e) = check_core() {
-                tracing::warn!("core update check: {e}");
-                wait = RETRY;
-                succeeded = false;
+            if core {
+                for session in crate::session::all() {
+                    let _session = session.enter();
+                    if let Err(e) = check_core() {
+                        tracing::warn!("core update check: {e}");
+                        wait = RETRY;
+                        succeeded = false;
+                    }
+                }
             }
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             *CHECKED.lock().unwrap() = checked_at(succeeded, now);
@@ -202,7 +213,7 @@ fn checked_at(succeeded: bool, now: u64) -> Option<u64> {
 /// Looks for a newer core of this app's generation.
 fn check_core() -> Result<(), String> {
     let (have, managed) = {
-        let c = CORE.lock().unwrap();
+        let c = core();
         (c.version.clone(), c.managed.clone())
     };
     let Some(have) = have else { return Ok(()) };
@@ -211,7 +222,7 @@ fn check_core() -> Result<(), String> {
     }
     let latest = latest_core()?;
     let same = latest.generation == Some(crate::hc::GENERATION);
-    CORE.lock().unwrap().ready = (same && newer(&latest.version, &have)).then_some(latest.version);
+    with_core(|core| core.ready = (same && newer(&latest.version, &have)).then_some(latest.version));
     Ok(())
 }
 
@@ -239,16 +250,18 @@ fn after_update_target<'a>(have: &str, latest: Option<&'a CoreRelease>, generati
 /// `hc update` (terminals keep running; the app reconnects when the core restarts).
 pub fn update_core() {
     {
-        let mut c = CORE.lock().unwrap();
+        let mut core_sessions = CORE.lock().unwrap();
+        let c = core_sessions.get_or_insert_with(Default::default).entry(crate::mods::app_dir()).or_insert_with(empty_core);
         if c.updating {
             return;
         }
         c.updating = true;
         c.error = None;
     }
-    std::thread::spawn(|| {
+    crate::session::thread(|| {
         let result = crate::core_bin::update();
-        let mut c = CORE.lock().unwrap();
+        let mut core_sessions = CORE.lock().unwrap();
+        let c = core_sessions.get_or_insert_with(Default::default).entry(crate::mods::app_dir()).or_insert_with(empty_core);
         c.updating = false;
         match result {
             Ok(now) => {
@@ -579,13 +592,14 @@ pub fn after_update() {
     if std::fs::remove_file(marker()).is_err() {
         return;
     }
-    std::thread::spawn(|| {
+    crate::session::thread(|| {
         let have = crate::core_bin::version(&crate::core_bin::path()).unwrap_or_default();
-        CORE.lock().unwrap().updating = true;
+        with_core(|core| core.updating = true);
         let latest = latest_core().map_err(|e| tracing::warn!("core release check after app update: {e}")).ok();
         let target = after_update_target(have.trim_start_matches("hc "), latest.as_ref(), crate::hc::GENERATION, crate::hc::core_min());
         let result = crate::core_bin::update_to(target);
-        let mut core = CORE.lock().unwrap();
+        let mut core_sessions = CORE.lock().unwrap();
+        let core = core_sessions.get_or_insert_with(Default::default).entry(crate::mods::app_dir()).or_insert_with(empty_core);
         core.updating = false;
         match result {
             Ok(now) => {
@@ -617,7 +631,7 @@ mod tests {
         // No environment changes, app window, core, or installed files are involved.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
+        let server = crate::session::thread(move || {
             for recover in [false, true] {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();

@@ -255,17 +255,43 @@ pub fn parse(text: &str) -> Result<Vec<KeyBinding>, String> {
 struct KitKeys(Vec<KeyBinding>);
 impl gpui::Global for KitKeys {}
 
+crate::session::session_local! {
+    static SESSION_KEYS: std::cell::RefCell<std::rc::Rc<Vec<KeyBinding>>> =
+        std::cell::RefCell::new(std::rc::Rc::new(Vec::new()));
+}
+struct ActiveKeys(std::rc::Rc<Vec<KeyBinding>>);
+impl gpui::Global for ActiveKeys {}
+
 /// Restores kit bindings, installs user bindings, then adds reserved bindings.
 pub fn install(bindings: Vec<KeyBinding>, cx: &mut App) {
+    SESSION_KEYS.with_borrow_mut(|slot| *slot = std::rc::Rc::new(bindings));
+    activate(cx);
+    // Real edits refresh key hints. Merely entering another window's context
+    // must not queue RefreshWindows and create a perpetual redraw loop.
+    cx.refresh_windows();
+}
+
+/// Selects the owning window's bindings. Unchanged bindings cost no rebind.
+pub fn activate(cx: &mut App) {
+    let bindings = SESSION_KEYS.with_borrow(Clone::clone);
+    if cx.try_global::<ActiveKeys>().is_some_and(|active| std::rc::Rc::ptr_eq(&active.0, &bindings)) {
+        return;
+    }
+    cx.set_global(ActiveKeys(bindings.clone()));
     if !cx.has_global::<KitKeys>() {
         let kit = cx.key_bindings().borrow().bindings().cloned().collect();
         cx.set_global(KitKeys(kit));
     }
     let kit = cx.global::<KitKeys>().0.clone();
-    cx.clear_key_bindings();
-    cx.bind_keys(kit);
-    cx.bind_keys(bindings);
-    cx.bind_keys([
+    // Dispatch trees read this shared keymap at event/render time. The App
+    // binding helpers also refresh every window, which is inappropriate for
+    // a scoped selection that is restored at the end of this callback.
+    let keymap = cx.key_bindings();
+    let mut keymap = keymap.borrow_mut();
+    keymap.clear();
+    keymap.add_bindings(kit);
+    keymap.add_bindings(bindings.iter().cloned());
+    keymap.add_bindings([
         KeyBinding::new(ESCAPE_HATCH, ShellAction::new("app.reset"), None),
         KeyBinding::new("escape", ShellAction::new("overlay.close"), Some("Overlay")),
     ]);

@@ -146,6 +146,13 @@ pub fn window_open() {
 
 /// settings.json's `telemetry` (read again whenever the file changes).
 pub fn set_setting(on: bool) {
+    static CONSENTS: Mutex<Option<std::collections::HashMap<std::path::PathBuf, bool>>> = Mutex::new(None);
+    let on = {
+        let mut consents = CONSENTS.lock().unwrap();
+        let consents = consents.get_or_insert_with(Default::default);
+        consents.insert(crate::mods::app_dir(), on);
+        consents.values().all(|on| *on)
+    };
     SETTING.store(on, Ordering::Relaxed);
     let now = on && env_off().is_none();
     if ON.swap(now, Ordering::SeqCst) && !now {
@@ -177,8 +184,7 @@ pub fn start(setting: bool) {
     if TX.set(tx).is_err() {
         return;
     }
-    SETTING.store(setting, Ordering::Relaxed);
-    ON.store(setting && env_off().is_none(), Ordering::Relaxed);
+    set_setting(setting);
     let _ = std::thread::Builder::new().name("telemetry".into()).spawn(move || Worker::new().run(rx));
 }
 

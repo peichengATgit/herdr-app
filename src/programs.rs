@@ -136,7 +136,7 @@ fn installed_line(commands: &[String], fish: bool) -> String {
         .join(" ")
 }
 
-thread_local! {
+crate::session::session_local! {
     static TABLE: RefCell<Table> = RefCell::new(serde_json::from_str(BUILT_IN).expect("defaults/programs.json"));
 }
 
@@ -427,3 +427,6 @@ mod tests {
         }
     }
 }
+
+/// Reopening a closed profile reloads its saved configuration.
+pub fn reset_session() { TABLE.remove_current(); }

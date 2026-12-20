@@ -45,7 +45,7 @@ pub struct Setup {
     icon: Arc<Image>,
 }
 
-pub fn open(need: Need, requests: async_channel::Receiver<Request>, cx: &mut App) {
+pub fn open(need: Need, requests: async_channel::Receiver<Request>, cx: &mut App) -> AnyWindowHandle {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(620.0), px(460.0)), cx))),
         titlebar: Some(TitlebarOptions { title: Some("Herdr".into()), ..Default::default() }),
@@ -53,9 +53,16 @@ pub fn open(need: Need, requests: async_channel::Receiver<Request>, cx: &mut App
         ..Default::default()
     };
     let icon = Arc::new(Image::from_bytes(ImageFormat::Png, ICON.to_vec()));
-    cx.open_window(options, |_, cx| cx.new(|_| Setup { need, state: State::Ready, requests: Some(requests), icon }))
+    let opened = cx.open_window(options, |window, cx| {
+        crate::session_ui::install(window);
+        cx.new(|cx| {
+            crate::session_ui::observe_activation(window, cx);
+            Setup { need, state: State::Ready, requests: Some(requests), icon }
+        })
+    })
         .expect("cannot open the Herdr window");
     cx.activate(true);
+    opened.into()
 }
 
 impl Setup {
@@ -84,8 +91,8 @@ impl Setup {
     fn run(&mut self, label: &'static str, work: fn() -> Result<Option<PathBuf>, String>, window: &mut Window, cx: &mut Context<Self>) {
         self.state = State::Busy(label);
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { work() }).await;
+        crate::session::spawn_in!(cx, window, async move |this, cx| {
+            let result = crate::session::background!(cx.background_executor(), async move { work() }).await;
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(bin) => {
                     if let Some(bin) = bin {
@@ -112,7 +119,7 @@ impl Setup {
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Use this herdr-core".into()) });
-        cx.spawn_in(window, async move |this, cx| {
+        crate::session::spawn_in!(cx, window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             let Some(bin) = paths.into_iter().next() else { return };
             let _ = this.update_in(cx, |this, window, cx| {

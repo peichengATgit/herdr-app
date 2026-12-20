@@ -101,11 +101,11 @@ fn mtime(p: &std::path::Path) -> Option<SystemTime> {
 
 pub fn shell() -> String {
     if cfg!(windows) {
-        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = crate::session::var_os("PATH").unwrap_or_default();
         let pwsh = std::env::split_paths(&path).any(|d| d.join("pwsh.exe").is_file());
         return if pwsh { "pwsh.exe" } else { "powershell.exe" }.into();
     }
-    std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
+    crate::session::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
 }
 
 fn unix_agent_argv(sh: String, cmd: Vec<String>, login: bool) -> Vec<String> {
@@ -461,7 +461,7 @@ pub struct AppWindow {
 
 impl AppWindow {
     pub fn new(core: Arc<Core>, requests: async_channel::Receiver<Request>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let runtime = ShellRuntime::new(cx).map_err(|e| tracing::error!("script runtime failed, mods are off: {e:#}")).ok();
+        let runtime = ShellRuntime::new_isolated().map_err(|e| tracing::error!("script runtime failed, mods are off: {e:#}")).ok();
         mods::note_fonts(cx);
         let seen = std::fs::read_to_string(file("seen.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let mut w = AppWindow {
@@ -562,6 +562,7 @@ impl AppWindow {
                 this.close_mods_now(std::time::Instant::now() + Duration::from_millis(250), window, cx);
             });
             crate::place::save(window, cx);
+            mods::finish_shared();
             true
         });
         settings::install_themes();
@@ -580,7 +581,7 @@ impl AppWindow {
             w.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": note }), window, cx);
         }
 
-        w._tasks.push(cx.spawn_in(window, async move |this, cx| {
+        w._tasks.push(crate::session::spawn_in!(cx, window, async move |this, cx| {
             loop {
                 if this.update_in(cx, |this, window, cx| this.poll(window, cx)).is_err() {
                     break;
@@ -589,7 +590,7 @@ impl AppWindow {
             }
         }));
         if let Some(events) = w.file_events.clone() {
-            w._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            w._tasks.push(crate::session::spawn_in!(cx, window, async move |this, cx| {
                 while let Ok(mut changed) = events.recv().await {
                     // An editor's save is several events: take them together.
                     cx.background_executor().timer(Duration::from_millis(80)).await;
@@ -602,14 +603,14 @@ impl AppWindow {
                 }
             }));
         }
-        w._tasks.push(cx.spawn_in(window, async move |this, cx| {
+        w._tasks.push(crate::session::spawn_in!(cx, window, async move |this, cx| {
             while let Ok(req) = requests.recv().await {
                 if this.update_in(cx, |this, window, cx| this.handle(req, window, cx)).is_err() {
                     break;
                 }
             }
         }));
-        w._tasks.push(cx.spawn_in(window, async move |this, cx| {
+        w._tasks.push(crate::session::spawn_in!(cx, window, async move |this, cx| {
             // The terminals come from the core's events (a snapshot, then each
             // change), not from listing them all every tick; machines, which
             // send no events, are asked now and then.
@@ -626,7 +627,7 @@ impl AppWindow {
                     event_lines = crate::hc::EventLines::default();
                     subscribed_generation = generation;
                     let local_core = core.clone();
-                    let (sub, result) = cx.background_executor().spawn(async move {
+                    let (sub, result) = crate::session::background!(cx.background_executor(), async move {
                         let sub = local_core.subscribe().ok();
                         let result = crate::mirror_sync::round(&local_core, crate::mirror_sync::Work {
                             machine: String::new(), version: 0, write: None,
@@ -648,7 +649,7 @@ impl AppWindow {
                 let ask_machines = tick.is_multiple_of(5);
                 tick += 1;
                 let relisting = std::mem::take(&mut relist);
-                let (sub, machines, refresh, listed, lines) = cx.background_executor().spawn(async move {
+                let (sub, machines, refresh, listed, lines) = crate::session::background!(cx.background_executor(), async move {
                     // The local stream forwards remote doc events too.
                     let mut sub = subscription;
                     let (mut refresh, mut terminals) = (false, relisting);
@@ -701,7 +702,7 @@ impl AppWindow {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
             }
         }));
-        w._tasks.push(cx.spawn_in(window, async move |this, cx| {
+        w._tasks.push(crate::session::spawn_in!(cx, window, async move |this, cx| {
             // Cores restart (upgrades, crashes) and their programs survive: keep
             // the panes, reconnect, reattach the same terminals.
             loop {
@@ -711,7 +712,7 @@ impl AppWindow {
                 crate::telemetry::count("core_lost");
                 let fresh = loop {
                     cx.background_executor().timer(Duration::from_millis(1000)).await;
-                    if let Ok(core) = cx.background_executor().spawn(async { Core::connect() }).await {
+                    if let Ok(core) = crate::session::background!(cx.background_executor(), async { Core::connect() }).await {
                         break core;
                     }
                 };
@@ -790,7 +791,7 @@ impl AppWindow {
     /// Tells the updater which core this is and who owns it (off the UI thread).
     fn note_core(core: &Arc<Core>) {
         let core = core.clone();
-        std::thread::spawn(move || {
+        crate::session::thread(move || {
             if let Ok(s) = core.call("server.status", json!({})) {
                 let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_owned);
                 crate::update::set_core(text("version").map(|v| v.trim_start_matches("hc ").to_owned()), text("installed_by"));
@@ -850,7 +851,9 @@ impl AppWindow {
         if !problems.is_empty() {
             self.report_layout(&problems.join("; "));
         }
-        if settings::set(s) {
+        let changed = settings::set(s);
+        if window.is_window_active() { settings::activate_input(); }
+        if changed {
             for term in self.terms.values() {
                 term.view.read(cx).refresh_theme();
             }
@@ -1545,9 +1548,9 @@ impl AppWindow {
             changed |= self.model.set_turn(&addr, turn, Some(turn));
             self.written_seen.insert(addr.clone(), turn);
             let core = self.core.clone();
-            cx.spawn(async move |this, cx| {
+            crate::session::spawn!(cx, async move |this, cx| {
                 let params = json!({ "terminal": addr, "labels": { "herdr.seen": turn.to_string() } });
-                let Err(e) = cx.background_executor().spawn(async move { core.call("terminal.label", params) }).await else { return };
+                let Err(e) = crate::session::background!(cx.background_executor(), async move { core.call("terminal.label", params) }).await else { return };
                 tracing::warn!("seen label for {addr}: {e:#}");
                 let _ = this.update(cx, |this, _| {
                     if this.written_seen.get(&addr) == Some(&turn) {
@@ -1822,9 +1825,9 @@ impl AppWindow {
             // failed write is forgotten so the next publish tries again.
             self.written_where.insert(addr.clone(), place.clone());
             let core = self.core.clone();
-            cx.spawn(async move |this, cx| {
+            crate::session::spawn!(cx, async move |this, cx| {
                 let params = json!({ "terminal": addr, "labels": { "where": place } });
-                let Err(e) = cx.background_executor().spawn(async move { core.call("terminal.label", params) }).await else { return };
+                let Err(e) = crate::session::background!(cx.background_executor(), async move { core.call("terminal.label", params) }).await else { return };
                 tracing::warn!("where label for {addr}: {e:#}");
                 let _ = this.update(cx, |this, _| {
                     if this.written_where.get(&addr) == Some(&place) {
@@ -1851,12 +1854,12 @@ impl AppWindow {
             let work = crate::mirror_sync::Work { machine: machine.clone(), version: slot.version, write };
             let core = self.core.clone();
             // Quit can block the foreground before the continuation gets a turn.
-            let job = cx.background_executor().spawn(async move {
+            let job = crate::session::background!(cx.background_executor(), async move {
                 let (machine, outcome) = crate::mirror_sync::round(&core, work);
                 let _ = tx.send(outcome);
                 machine
             });
-            cx.spawn_in(window, async move |this, cx| {
+            crate::session::spawn_in!(cx, window, async move |this, cx| {
                 let machine = job.await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     if generation != this.core_generation || this.draining { return; }
@@ -2165,9 +2168,9 @@ impl AppWindow {
         self.changing_terminals.insert(addr.clone());
         let core = self.core.clone();
         let generation = self.core_generation;
-        cx.spawn_in(window, async move |this, cx| {
+        crate::session::spawn_in!(cx, window, async move |this, cx| {
             let (address, wanted_space, wanted_tab) = (addr.clone(), space.clone(), tab.clone());
-            let ready = cx.background_executor().spawn(async move {
+            let ready = crate::session::background!(cx.background_executor(), async move {
                 let record = core.call("terminal.get", json!({"terminal":address}))?;
                 let machine = address.split_once('/').map(|(m, _)| m);
                 if !adoptable(&record, &wanted_space, wanted_tab.as_deref(), machine) { return Ok(false); }
@@ -2272,9 +2275,9 @@ impl AppWindow {
         // Once per machine and folder, however many terminals are there.
         for ((on, cwd), addrs) in todo {
             let home = home.clone();
-            cx.spawn(async move |this, cx| {
+            crate::session::spawn!(cx, async move |this, cx| {
                 let asked = cwd.clone();
-                let (info, repo) = cx.background_executor().spawn(async move { folder_info(&asked, &home, on.as_deref()) }).await;
+                let (info, repo) = crate::session::background!(cx.background_executor(), async move { folder_info(&asked, &home, on.as_deref()) }).await;
                 let _ = this.update(cx, |this, cx| {
                     let mut changed = false;
                     // Not one that moved on meanwhile: its own answer is coming.
@@ -2335,8 +2338,8 @@ impl AppWindow {
         }
         let core = self.core.clone();
         let address = address.to_owned();
-        cx.spawn_in(window, async move |this, cx| {
-            let failure = cx.background_executor().spawn(async move {
+        crate::session::spawn_in!(cx, window, async move |this, cx| {
+            let failure = crate::session::background!(cx.background_executor(), async move {
                 let record = core.call("terminal.get", json!({"terminal": address})).ok()?;
                 launch_failure(&record, "")?;
                 let output = core.call("terminal.read", json!({"terminal": address, "lines": 5})).unwrap_or(Value::Null);
@@ -2520,8 +2523,8 @@ impl AppWindow {
         self.checking_closed = true;
         let core = self.core.clone();
         let generation = self.core_generation;
-        cx.spawn_in(window, async move |this, cx| {
-            let closed = cx.background_executor().spawn(async move {
+        crate::session::spawn_in!(cx, window, async move |this, cx| {
+            let closed = crate::session::background!(cx.background_executor(), async move {
                 missing.into_iter().filter(|(_, addr)| match core.call("terminal.get", json!({"terminal":addr})) {
                     Ok(v) => matches!(v["reason"].as_str(), Some("exited" | "killed")),
                     Err(e) => crate::hc::error_kind(&e) == Some("not_found"),
@@ -2601,7 +2604,7 @@ impl AppWindow {
         let core = self.core.clone();
         let addr = address.clone();
         // The drain must not need the foreground continuation to start this work.
-        let job = cx.background_executor().spawn(async move {
+        let job = crate::session::background!(cx.background_executor(), async move {
             let result = (|| {
                 core.call("terminal.label", json!({"terminal":addr,"labels":labels}))?;
                 core.call("terminal.keep", json!({"terminal":addr,"keep":keep}))?;
@@ -2609,7 +2612,7 @@ impl AppWindow {
             })().map_err(|e| format!("{e:#}"));
             let _ = tx.send(result);
         });
-        cx.spawn_in(window, async move |this, cx| {
+        crate::session::spawn_in!(cx, window, async move |this, cx| {
             job.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.draining { return; }
@@ -2677,11 +2680,11 @@ impl AppWindow {
         self.closing_terminals.extend(doomed.iter().cloned().map(|a| (a, false)));
         // Off the UI thread: a kill waits for the program to go, and for slow machines.
         let core = self.core.clone();
-        cx.spawn(async move |this, cx| {
+        crate::session::spawn!(cx, async move |this, cx| {
             for address in doomed {
                 let core = core.clone();
                 let addr = address.clone();
-                let result = cx.background_executor().spawn(async move {
+                let result = crate::session::background!(cx.background_executor(), async move {
                     core.call("terminal.kill", json!({ "terminal": addr }))
                 }).await;
                 let _ = this.update(cx, |this, _| {
@@ -3074,8 +3077,7 @@ impl AppWindow {
                 // Off the UI thread: a terminal on a slow machine answers late.
                 let core = self.core.clone();
                 let params = json!({ "terminal": t, "labels": { "herdr.right-click": to } });
-                cx.background_executor()
-                    .spawn(async move {
+                crate::session::background!(cx.background_executor(), async move {
                         if let Err(e) = core.call("terminal.label", params) {
                             tracing::warn!("right-click label: {e:#}");
                         }
@@ -3090,8 +3092,7 @@ impl AppWindow {
                 }
                 let core = self.core.clone();
                 let params = json!({ "terminal": t, "labels": { "herdr.pinned": if pinned { "1" } else { "" } } });
-                cx.background_executor()
-                    .spawn(async move {
+                crate::session::background!(cx.background_executor(), async move {
                         if let Err(e) = core.call("terminal.label", params) {
                             tracing::warn!("pin label: {e:#}");
                         }
@@ -4904,6 +4905,7 @@ impl Render for AppWindow {
 
 fn invalidate_asset(path: &std::path::Path, window: &mut Window, cx: &mut gpui::App) {
     let key = gpui_shell::AppAssets::cache_key(&path.to_string_lossy());
+    let key = cx.asset_source().cache_key(&key);
     invalidate_image(&gpui::Resource::Embedded(key.clone()), window, cx);
     window.invalidate_svg(&key);
 }

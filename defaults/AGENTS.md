@@ -165,10 +165,31 @@ the highlighted line shows where it will land.
   `setAgentOrder(list.map(a => a.address))` on render so `agent.next` /
   `agent.prev` follow its list.
 
-## Remote sessions in launcher-managed windows
+## macOS session windows and Dock menu
+
+One GUI process owns session windows under one Dock item. The native Dock menu lists unopened
+saved sessions, then open windows labeled by session name. Sessions already open are omitted
+from the Sessions section. New Window asks for an optional name; blank uses `default`, and an
+already-open session is brought forward. The menu refreshes about twice a second.
+
+`herdr-app --open-session [name]` opens or focuses a session; `--session-windows` prints a
+read-only JSON model; `--close-session <name>` closes its GUI window while keeping core terminals.
+The default profile uses `~/.config/herdr-app`; named profiles use `~/.config/herdr-app-<name>`
+and their existing separate core configuration and state. Settings, keys, mods, shared storage,
+view state, file operations and core connections follow the owning session. Existing saved
+sessions are reused. The red button continues to hide the app, preserving live plugins; Quit
+closes the GUI windows and keeps backend terminals running.
+
+The independent `herdr-gui` launcher still supports official/unmodified apps, presets and launch
+setup. With this fork its updated version discovers every hosted window and closes a selected
+window through the native protocol. Per-session `stop --force` never signals a shared GUI PID.
+After upgrading, reopen older GUI processes when work permits before using shared-host launcher
+commands. Save editor buffers and preserve core daemons when reopening the GUI.
+
+## Remote sessions in named GUI windows
 
 The Add machine dialog uses shared `"herdr-gui.remote-session"` as its default remote core session
-when set by the GUI launcher. This keeps new remote terminals and spaces separate for each GUI
+when set by the GUI launcher or a native named-session window. This keeps new remote terminals and spaces separate for each GUI
 session. Its Remote session field can explicitly select a shared session; use `default` to select
 the server's default. Interactive SSH setup uses the same selection. Without a launcher default,
 an empty field retains the native app's server-default behavior. Existing machine entries and

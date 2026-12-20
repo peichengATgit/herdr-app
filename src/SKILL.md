@@ -38,11 +38,32 @@ pins it to that folder and descendants, saved per space even when panes or worki
 folders change. "Whole repository" clears the pin. Directory scope disables Commit;
 whole-repository Commit stages all repository changes.
 
-Launcher-managed GUI windows default new remote machine connections to their own stable remote
+Named GUI windows default new remote machine connections to their own stable remote
 core session. Add machine shows the session and allows an explicit shared session (`default`
 selects the server's default). Existing connections and terminals stay on their saved sessions.
-The launcher supplies this default through shared `herdr-gui.remote-session`; ordinary native
-windows without it keep the existing server-default behavior.
+The native host and launcher supply this default through shared `herdr-gui.remote-session`;
+ordinary default-profile windows without it keep the existing server-default behavior.
+
+On macOS, one GUI process owns all session windows and one Dock item. The Dock menu lists
+saved sessions without an open window and open windows labeled by session. New Window asks for
+an optional name; blank uses `default`. Opening an already-open session focuses its window.
+The native app provides this without a launcher. Each session keeps its own settings, mods,
+shared storage, core connection and control socket; saved profile directories are reused.
+The red button retains its existing app-hiding behavior, preserving live editors and plugins.
+Quit closes all GUI windows; core terminals keep running.
+
+```sh
+herdr-app --open-session work       # open or focus a session window
+herdr-app --open-session            # default session
+herdr-app --session-windows         # read-only JSON window/session model
+herdr-app --close-session work      # close this GUI window, keep its core terminals
+```
+
+`herdr-gui` remains an optional launcher for presets and launch setup, including official apps.
+With this fork, use an updated launcher that understands shared GUI hosts: per-session stop
+closes that window and stops its own core, including with `--force`; it never signals a shared
+GUI PID. After upgrading, reopen older GUI processes when work permits before using shared-host
+launcher commands. Preserve core daemons and save editor buffers before quitting their GUI.
 
 ## Show something when asked
 

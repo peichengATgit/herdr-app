@@ -355,7 +355,7 @@ impl AppWindow {
             return;
         }
         let (id, mine) = (id.to_owned(), *seq);
-        cx.spawn_in(window, async move |this, cx| {
+        crate::session::spawn_in!(cx, window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(LEAVE_MS)).await;
             let _ = this.update(cx, |this, cx| {
                 if this.float_leave.get(&id) == Some(&mine) && this.float_hover.remove(&id) {

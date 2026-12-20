@@ -633,7 +633,7 @@ pub fn path() -> std::path::PathBuf {
     crate::mods::app_dir().join("settings.json")
 }
 
-thread_local! {
+crate::session::session_local! {
     static CURRENT: RefCell<(Rc<Settings>, Rc<Theme>)> =
         RefCell::new((Rc::new(Settings::default()), Rc::new(resolve(&GRAPHITE, &BTreeMap::new()))));
 }
@@ -692,14 +692,6 @@ pub fn write_person(person: &Person) -> std::io::Result<()> {
 
 /// Installs new settings; returns whether anything changed.
 pub fn set(s: Settings) -> bool {
-    #[cfg(target_os = "macos")]
-    gpui_macos::set_option_as_alt(match s.option_as_alt {
-        OptionAsAlt::Auto => None,
-        OptionAsAlt::Off => Some(gpui_macos::OptionAsAlt::None),
-        OptionAsAlt::On => Some(gpui_macos::OptionAsAlt::Both),
-        OptionAsAlt::Left => Some(gpui_macos::OptionAsAlt::Left),
-        OptionAsAlt::Right => Some(gpui_macos::OptionAsAlt::Right),
-    });
     CURRENT.with(|c| {
         // Read the theme even when the settings are the same: its file may
         // have new colors under the same name.
@@ -948,4 +940,19 @@ mod tests {
         let missing: Vec<&String> = keys.iter().filter(|k| !section.contains(&format!("`{k}`"))).collect();
         assert!(missing.is_empty(), "defaults/AGENTS.md (## The person) doesn't explain: {missing:?}");
     }
+}
+
+/// Reopening a closed profile reloads its saved configuration.
+pub fn reset_session() { CURRENT.remove_current(); }
+
+/// Native key translation follows the focused window, independent of background reloads.
+pub fn activate_input() {
+    #[cfg(target_os = "macos")]
+    gpui_macos::set_option_as_alt(match get().option_as_alt {
+        OptionAsAlt::Auto => None,
+        OptionAsAlt::Off => Some(gpui_macos::OptionAsAlt::None),
+        OptionAsAlt::On => Some(gpui_macos::OptionAsAlt::Both),
+        OptionAsAlt::Left => Some(gpui_macos::OptionAsAlt::Left),
+        OptionAsAlt::Right => Some(gpui_macos::OptionAsAlt::Right),
+    });
 }

@@ -80,7 +80,9 @@ pub fn read_with(
     read: impl FnOnce() -> Result<Option<String>, String> + Send + 'static,
 ) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
+    let session = crate::session::current();
     std::thread::spawn(move || {
+        let _session = session.enter();
         let _ = tx.send_blocking(read());
     });
     async move {

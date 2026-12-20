@@ -3037,6 +3037,10 @@ impl App {
             };
 
             let root_view = window.root.clone().unwrap();
+            // HERDR: use the window owner's context for all nested widgets,
+            // event listeners and render callbacks, not just the root view.
+            let scope = window.update_scope.clone();
+            let token = scope.as_ref().map(|scope| scope.enter(cx));
 
             cx.window_update_stack.push(window.handle.id);
             update(Some((root_view, &mut window, cx)));
@@ -3082,6 +3086,9 @@ impl App {
             if trail(window_id, window, cx).is_none() {
                 update(None);
             }
+            if let (Some(scope), Some(token)) = (scope, token) {
+                scope.exit(token, cx);
+            }
         });
     }
 
@@ -3093,9 +3100,17 @@ impl App {
         update: &mut dyn FnMut(&mut dyn Any, &mut App),
     ) {
         self.update(|cx| {
+            let scope = cx.current_window_by_entity.get(&handle.entity_id)
+                .and_then(|id| cx.windows.get(*id))
+                .and_then(|window| window.as_ref())
+                .and_then(|window| window.update_scope.clone());
+            let token = scope.as_ref().map(|scope| scope.enter(cx));
             let mut lease = cx.entities.lease_erased(handle, entity_type);
             update(lease.entity.as_deref_mut().unwrap(), cx);
             cx.entities.end_lease_erased(handle.entity_id, lease);
+            if let (Some(scope), Some(token)) = (scope, token) {
+                scope.exit(token, cx);
+            }
         });
     }
 

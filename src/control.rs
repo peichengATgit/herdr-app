@@ -28,9 +28,11 @@ pub fn listen(tx: async_channel::Sender<Request>) {
         Ok(l) => l,
         Err(e) => return tracing::warn!("cannot serve {}: {e}", path.display()),
     };
+    let owner = crate::session::current();
     let _ = std::thread::Builder::new().name("herdr-app-control".into()).spawn(move || {
+        let _owner = owner.enter();
         for stream in listener.incoming().flatten() {
-            let tx = tx.clone();
+            let tx = mods::request_sender().unwrap_or_else(|| tx.clone());
             std::thread::spawn(move || serve(stream, tx));
         }
     });
@@ -45,8 +47,15 @@ fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
         Ok(cmd) => {
             let timeout = Duration::from_secs(if cmd.get("shot").is_some() { 30 } else { 5 });
             let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-            let _ = tx.send_blocking(Request::Control { cmd, reply: reply_tx });
-            reply_rx.recv_timeout(timeout).unwrap_or_else(|_| json!({ "error": "the window did not answer" }))
+            if tx.send_blocking(Request::Control { cmd, reply: reply_tx }).is_err() {
+                json!({ "error": "the session window is closed", "window_closed": true })
+            } else {
+                match reply_rx.recv_timeout(timeout) {
+                    Ok(reply) => reply,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => json!({ "error": "the session window is closed", "window_closed": true }),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => json!({ "error": "the window did not answer" }),
+                }
+            }
         }
         Err(e) => json!({ "error": format!("bad request: {e}") }),
     };
@@ -64,7 +73,10 @@ fn raise_running_at(path: &std::path::Path) -> bool {
     let Ok(mut stream) = UnixStream::connect(path) else { return false };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     if stream.write_all(format!("{}\n", json!({ "raise": true })).as_bytes()).is_ok() {
-        let _ = BufReader::new(&stream).read_line(&mut String::new());
+        let mut line = String::new();
+        if BufReader::new(&stream).read_line(&mut line).is_ok()
+            && serde_json::from_str::<Value>(&line).ok().is_some_and(|v| v["window_closed"] == true)
+        { return false; }
     }
     true
 }

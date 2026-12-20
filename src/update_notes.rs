@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use crate::session::Shared;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Note {
@@ -96,9 +96,9 @@ impl Launch {
     }
 }
 
-static LAUNCH: Mutex<Option<Launch>> = Mutex::new(None);
-static FETCHED: Mutex<Option<Vec<Note>>> = Mutex::new(None);
-static MEDIA: LazyLock<Mutex<MediaCache>> = LazyLock::new(|| Mutex::new(MediaCache::default()));
+static LAUNCH: Shared<Option<Launch>> = Shared::new(|| None);
+static FETCHED: Shared<Option<Vec<Note>>> = Shared::new(|| None);
+static MEDIA: Shared<MediaCache> = Shared::new(MediaCache::default);
 
 fn path(name: &str) -> std::path::PathBuf {
     crate::mods::app_dir().join(name)
@@ -117,20 +117,21 @@ fn save(record: &Record) {
 
 /// Called once the live window has connected and synchronized successfully.
 pub fn started(first_install: bool) {
-    let mut launch = LAUNCH.lock().unwrap();
-    if launch.is_some() { return; }
-    let record = std::fs::read(path("update-notes.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let state = Launch::new(record, env!("CARGO_PKG_VERSION"), first_install);
-    save(&state.record);
-    *launch = Some(state);
-    std::thread::spawn(|| fetch_media(&all()));
+    LAUNCH.with(|launch| {
+        if launch.is_some() { return; }
+        let record = std::fs::read(path("update-notes.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let state = Launch::new(record, env!("CARGO_PKG_VERSION"), first_install);
+        save(&state.record);
+        *launch = Some(state);
+        crate::session::thread(|| fetch_media(&all()));
+    });
 }
 
 pub fn cache(text: &str) {
     let notes = parse(text);
     if notes.is_empty() { return; }
-    *FETCHED.lock().unwrap() = Some(notes.clone());
-    std::thread::spawn(move || fetch_media(&notes));
+    FETCHED.with(|cached| *cached = Some(notes.clone()));
+    crate::session::thread(move || fetch_media(&notes));
     if let Err(e) = std::fs::write(path("update-notes-cache.md"), text) {
         tracing::warn!("update notes cache: {e}");
     }
@@ -142,9 +143,9 @@ pub fn has(version: &str) -> bool {
 
 fn all() -> Vec<Note> {
     let mut notes = parse(include_str!("../CHANGELOG.md"));
-    let fetched = FETCHED.lock().unwrap().get_or_insert_with(|| {
+    let fetched = FETCHED.with(|fetched| fetched.get_or_insert_with(|| {
         std::fs::read_to_string(path("update-notes-cache.md")).map(|s| parse(&s)).unwrap_or_default()
-    }).clone();
+    }).clone());
     // The running binary's curated notes win over cached copies of its releases.
     for note in fetched {
         if !notes.iter().any(|n| n.version == note.version) { notes.push(note); }
@@ -198,7 +199,7 @@ fn fetch_media(notes: &[Note]) {
         if result.is_ok_and(|out| out.status.success())
             && std::fs::rename(&temp, &file).is_ok()
         {
-            MEDIA.lock().unwrap().0.remove(&file);
+            MEDIA.with(|media| { media.0.remove(&file); });
         }
         let _ = std::fs::remove_file(temp);
     }
@@ -230,35 +231,36 @@ pub fn notes(target: Option<&str>) -> Vec<Note> {
                 if preview {
                     cached_media(&file, &root)
                 } else {
-                    MEDIA.lock().unwrap().get(&file, &root)
+                    MEDIA.with(|media| media.get(&file, &root))
                 }
             }).collect();
         }
     }
-    LAUNCH.lock().unwrap().as_ref().map(|l| l.range(&notes, target)).unwrap_or_default()
+    LAUNCH.with(|launch| launch.as_ref().map(|l| l.range(&notes, target)).unwrap_or_default())
 }
 
 pub fn spotlights() -> Vec<Note> {
     let notes = notes(None);
-    let launch = LAUNCH.lock().unwrap();
-    let Some(l) = launch.as_ref().filter(|l| l.changed) else { return Vec::new() };
-    notes.into_iter().filter(|n| n.spotlight && !l.record.presented.contains(&n.version)).collect()
+    LAUNCH.with(|launch| {
+        let Some(l) = launch.as_ref().filter(|l| l.changed) else { return Vec::new() };
+        notes.into_iter().filter(|n| n.spotlight && !l.record.presented.contains(&n.version)).collect()
+    })
 }
 
 pub fn changed() -> bool {
-    LAUNCH.lock().unwrap().as_ref().is_some_and(|l| l.changed)
+    LAUNCH.with(|launch| launch.as_ref().is_some_and(|l| l.changed))
 }
 
 pub fn presented(versions: &[String]) {
     let known = all();
-    if let Some(l) = LAUNCH.lock().unwrap().as_mut() {
+    LAUNCH.with(|launch| { if let Some(l) = launch.as_mut() {
         for version in versions {
             if known.iter().any(|n| n.version == *version && n.spotlight) && !l.record.presented.contains(version) {
                 l.record.presented.push(version.clone());
             }
         }
         save(&l.record);
-    }
+    }});
 }
 
 #[cfg(test)]
@@ -299,15 +301,15 @@ mod tests {
     }
     #[test]
     fn cached_notes_are_read_once_and_version_specific() {
-        let previous = FETCHED.lock().unwrap().take();
+        let previous = FETCHED.with(|fetched| fetched.take());
         all();
-        assert!(FETCHED.lock().unwrap().is_some());
-        *FETCHED.lock().unwrap() = Some(Vec::new());
+        assert!(FETCHED.with(|fetched| fetched.is_some()));
+        FETCHED.with(|fetched| *fetched = Some(Vec::new()));
         assert!(!has("99.0.0"));
-        *FETCHED.lock().unwrap() = Some(parse("## [99.0.0] - 2026-10-30\n- Test release\n"));
+        FETCHED.with(|fetched| *fetched = Some(parse("## [99.0.0] - 2026-10-30\n- Test release\n")));
         assert!(has("99.0.0"));
         assert!(!has("99.0.1"));
-        *FETCHED.lock().unwrap() = previous;
+        FETCHED.with(|fetched| *fetched = previous);
     }
     #[test]
     fn first_install_only_welcomes() {

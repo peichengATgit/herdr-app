@@ -541,10 +541,16 @@ impl ImageSource {
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
         match self {
             ImageSource::Resource(resource) => {
+                // HERDR: qualify embedded paths while the owning window's
+                // session is current, before loading or consulting a cache.
+                let resource = match resource {
+                    Resource::Embedded(path) => Resource::Embedded(cx.asset_source().cache_key(path)),
+                    other => other.clone(),
+                };
                 if let Some(cache) = cache {
-                    cache.load(resource, window, cx)
+                    cache.load(&resource, window, cx)
                 } else {
-                    window.use_asset::<ImgResourceLoader>(resource, cx)
+                    window.use_asset::<ImgResourceLoader>(&resource, cx)
                 }
             }
             ImageSource::Custom(loading_fn) => loading_fn(window, cx),

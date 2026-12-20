@@ -1,6 +1,8 @@
 //! Mods: folders of JavaScript under ~/.config/herdr-app/mods that agents write and
 //! Herdr runs live (gpui-shell), plus the `herdr` module they import.
 
+mod scoped_module;
+
 use crate::layout::Node;
 use gpui::App;
 use gpui_shell::{Capabilities, ExecuteGrant, HostError, HostModule, HostObject, HostValue, NetworkGrant};
@@ -31,7 +33,11 @@ pub fn frame_dir() -> PathBuf {
 
 pub fn home() -> PathBuf {
     // HOME, or the profile folder on Windows.
-    std::env::home_dir().unwrap_or_else(|| "/".into())
+    #[cfg(unix)]
+    let selected = crate::session::var_os("HOME").filter(|value| !value.is_empty()).map(PathBuf::from);
+    #[cfg(windows)]
+    let selected = crate::session::var_os("USERPROFILE").filter(|value| !value.is_empty()).map(PathBuf::from);
+    selected.or_else(std::env::home_dir).unwrap_or_else(|| "/".into())
 }
 
 /// The fonts on this machine (`fonts()`): read when the window opens and
@@ -49,8 +55,7 @@ pub fn note_fonts(cx: &gpui::App) {
 /// The app's home: `$HERDR_APP_HOME` (tests, experiments), else
 /// `$XDG_CONFIG_HOME/herdr-app`, else `~/.config/herdr-app`, on every OS.
 pub fn app_dir() -> PathBuf {
-    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    env("HERDR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| home().join(".config")).join("herdr-app"))
+    crate::session::current().app_home().to_path_buf()
 }
 
 pub fn mods_dir() -> PathBuf {
@@ -81,14 +86,14 @@ pub fn write_workspace() -> std::io::Result<()> {
     sync_defaults(&mods_dir(), &dir.join("installed.json"), DEFAULT_MODS)
 }
 
-static SYNC_NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static SYNC_NOTES: std::sync::Mutex<Option<HashMap<PathBuf, Vec<String>>>> = std::sync::Mutex::new(None);
 
 pub fn take_sync_notes() -> Vec<String> {
-    std::mem::take(&mut *SYNC_NOTES.lock().unwrap())
+    SYNC_NOTES.lock().unwrap().as_mut().and_then(|notes| notes.remove(&app_dir())).unwrap_or_default()
 }
 
 fn edited_note(clone: &str) {
-    SYNC_NOTES.lock().unwrap().push(clone.to_owned());
+    SYNC_NOTES.lock().unwrap().get_or_insert_with(HashMap::new).entry(app_dir()).or_default().push(clone.to_owned());
 }
 
 fn edited_name(parent: &Path, name: &str, suffix: &str) -> String {
@@ -395,9 +400,9 @@ pub enum Request {
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
 }
 
-static REQUESTS: OnceLock<async_channel::Sender<Request>> = OnceLock::new();
+static REQUESTS: OnceLock<std::sync::Mutex<HashMap<PathBuf, async_channel::Sender<Request>>>> = OnceLock::new();
 
-thread_local! {
+crate::session::session_local! {
     static FINAL_KILLS: RefCell<Option<(std::sync::Arc<crate::hc::Core>, std::time::Instant)>> = const { RefCell::new(None) };
 }
 
@@ -530,16 +535,16 @@ fn shared_writer(path: PathBuf) -> (std::sync::mpsc::Sender<String>, std::thread
 }
 
 pub fn request_sender() -> Option<async_channel::Sender<Request>> {
-    REQUESTS.get().cloned()
+    REQUESTS.get()?.lock().ok()?.get(&app_dir()).cloned()
 }
 
 pub fn request(r: Request) {
-    if let Some(tx) = REQUESTS.get() {
+    if let Some(tx) = request_sender() {
         let _ = tx.try_send(r);
     }
 }
 
-thread_local! {
+crate::session::session_local! {
     /// Snapshots the window publishes; mods read them synchronously and
     /// re-render when they change.
     static SNAPSHOT: RefCell<Snapshot> = RefCell::new(Snapshot::default());
@@ -552,6 +557,9 @@ thread_local! {
     static SHOWN_COPIES: RefCell<std::collections::HashSet<u64>> = RefCell::new(std::collections::HashSet::new());
     static LIVE_READS: RefCell<HashMap<u64, Weak<RefCell<LiveReads>>>> = RefCell::new(HashMap::new());
     static REVISIONS: RefCell<HashMap<&'static str, u64>> = RefCell::new(HashMap::new());
+}
+
+thread_local! {
     static COPY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static OVERLAY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -837,14 +845,15 @@ pub fn run_here(command: &str, args: &[String]) -> Option<String> {
 
 /// The agents a machine can start (`knownAgents()`), asked at most once a minute.
 fn known_agents(on: Option<String>, list: Vec<Value>) -> Value {
-    type InstalledCache = std::collections::HashMap<Option<String>, (std::time::Instant, Vec<String>, Vec<String>)>;
+    type InstalledCache = std::collections::HashMap<(PathBuf, Option<String>), (std::time::Instant, Vec<String>, Vec<String>)>;
     static SEEN: std::sync::Mutex<Option<InstalledCache>> = std::sync::Mutex::new(None);
     let commands: Vec<String> = list.iter().filter_map(|a| a["run"][0].as_str().map(str::to_owned)).collect();
-    let cached = SEEN.lock().ok().and_then(|s| s.as_ref()?.get(&on).filter(|(at, checked, _)| at.elapsed().as_secs() < 60 && checked == &commands).map(|(_, _, v)| v.clone()));
+    let key = (app_dir(), on.clone());
+    let cached = SEEN.lock().ok().and_then(|s| s.as_ref()?.get(&key).filter(|(at, checked, _)| at.elapsed().as_secs() < 60 && checked == &commands).map(|(_, _, v)| v.clone()));
     let have = cached.unwrap_or_else(|| {
         let found = crate::programs::installed(&commands, on.as_deref());
         if let Ok(mut s) = SEEN.lock() {
-            s.get_or_insert_with(std::collections::HashMap::new).insert(on.clone(), (std::time::Instant::now(), commands, found.clone()));
+            s.get_or_insert_with(std::collections::HashMap::new).insert(key, (std::time::Instant::now(), commands, found.clone()));
         }
         found
     });
@@ -876,7 +885,9 @@ fn read_remote(machine: &str, path: &str) -> Result<Option<String>, String> {
 
 fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Option<String>, limit: Duration) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
+    let session = crate::session::current();
     std::thread::spawn(move || {
+        let _session = session.enter();
         let r = match on {
             Some(m) => run_remote_with_limit(&m, &command, &args, cwd, limit).map(|(c, o, e)| (c, String::from_utf8_lossy(&o).into_owned(), String::from_utf8_lossy(&e).into_owned())),
             None => run_blocking(&command, &args, cwd, limit),
@@ -901,7 +912,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     let feedback_layout = inst.props.get("layout").and_then(Value::as_str).unwrap_or("other").to_owned();
     let (cmd_tx, commands) = async_channel::unbounded::<String>();
     COMMANDS.with(|c| c.borrow_mut().push((copy, inst.name.clone(), cmd_tx)));
-    HostModule::new("herdr")
+    scoped_module::ScopedModule::new("herdr")
         .declarations(DECLARATIONS)
         .async_function("exec", |a| {
             let command = a.string(0)?.to_owned();
@@ -967,8 +978,10 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let on = opt_str(a.get(0), "on");
             // The table is loaded on the window thread; workers have only defaults.
             let list = crate::programs::startable();
+            let session = crate::session::current();
             let (tx, rx) = async_channel::bounded(1);
             std::thread::spawn(move || {
+                let _session = session.enter();
                 let _ = tx.send_blocking(known_agents(on, list));
             });
             Ok(async move { Ok(to_host(&rx.recv().await.unwrap_or(Value::Array(Vec::new())))) })
@@ -1098,6 +1111,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let rx = commands.clone();
             Ok(async move { rx.recv().await.map(HostValue::Str).map_err(|_| HostError::new("herdr-app is shutting down")) })
         })
+        .finish()
 }
 
 /// The runtime's base layer, themed from settings.json.
@@ -1156,7 +1170,7 @@ pub fn install_policy() -> async_channel::Receiver<Request> {
             .expect("herdr module is valid")
     });
     let (tx, rx) = async_channel::unbounded();
-    let _ = REQUESTS.set(tx);
+    REQUESTS.get_or_init(Default::default).lock().unwrap().insert(app_dir(), tx);
     rx
 }
 
@@ -1537,4 +1551,11 @@ mod tests {
 
         std::fs::remove_dir_all(&root).unwrap();
     }
+}
+
+/// A new window for a closed profile starts with fresh UI state. Its previous
+/// close handlers already flushed shared storage before the receiver closed.
+pub fn reset_session() {
+    SHARED.remove_current(); SNAPSHOT.remove_current(); AGENT_ORDER.remove_current();
+    COMMANDS.remove_current(); SHOWN_COPIES.remove_current(); LIVE_READS.remove_current(); REVISIONS.remove_current();
 }

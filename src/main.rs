@@ -24,6 +24,15 @@ mod process_cwd;
 mod programs;
 mod remote_shell;
 mod settings;
+mod session;
+mod session_ui;
+mod session_assets;
+#[cfg(target_os = "macos")]
+mod session_profiles;
+#[cfg(target_os = "macos")]
+mod session_host;
+#[cfg(target_os = "macos")]
+mod session_manager;
 mod setup;
 mod sound;
 mod spawn;
@@ -54,6 +63,11 @@ Usage:
   herdr-app --skill                Agent Skill: driving the window, and where hc fits
   herdr-app --version
 
+macOS session windows (one GUI process / Dock item):
+  herdr-app --open-session [name]  open or focus a named session (default: default)
+  herdr-app --session-windows      read the host's session/window list as JSON
+  herdr-app --close-session <name> close its GUI window, keeping core terminals alive
+
 The terminals run in herdr-core (`hc`), which keeps them alive when the
 window closes. `hc --help`: start, read, wait on and talk to terminals and
 agents. The app shows them and arranges them in spaces and tabs.
@@ -74,8 +88,48 @@ fn attach_console() {
     }
 }
 
+fn raise_existing() -> bool {
+    #[cfg(target_os = "macos")]
+    if session_host::available() { return false; }
+    control::raise_running()
+}
+
 fn main() {
+    #[cfg(target_os = "macos")]
+    core_bin::fill_path();
     let args: Vec<String> = std::env::args().collect();
+    let initial_session = std::sync::Arc::new(session::Session::inherited());
+    #[cfg(target_os = "macos")]
+    let initial_session = if args.get(1).is_some_and(|s| s == "--open-session") {
+        if args.len() > 3 { eprintln!("usage: herdr-app --open-session [name]"); std::process::exit(2); }
+        session_profiles::named(args.get(2).map(String::as_str).unwrap_or("default"), &initial_session)
+            .unwrap_or_else(|error| { eprintln!("herdr-app: {error}"); std::process::exit(2) })
+    } else { initial_session };
+    session::initialize(initial_session);
+    #[cfg(target_os = "macos")]
+    match args.get(1).map(String::as_str) {
+        Some("--capabilities") => { println!("{{\"session_host\":1}}"); return; }
+        Some("--session-windows" | "--close-session") => {
+            let operation = if args[1] == "--session-windows" {
+                session_host::Operation::Windows
+            } else {
+                let Some(name) = args.get(2) else { eprintln!("usage: herdr-app --close-session <name>"); std::process::exit(2); };
+                let home = match &args[3..] {
+                    [] => None,
+                    [flag, home] if flag == "--home" => Some(std::path::PathBuf::from(home)),
+                    _ => { eprintln!("usage: herdr-app --close-session <name> [--home <path>]"); std::process::exit(2); }
+                };
+                session_host::Operation::Close { session: name.clone(), home }
+            };
+            match session_host::query(&operation) {
+                Ok(value) => println!("{value}"),
+                Err(error) => { eprintln!("herdr-app: {error}"); std::process::exit(1); }
+            }
+            return;
+        }
+        _ => (),
+    }
+    let session_launch = cfg!(target_os = "macos") && args.get(1).is_some_and(|s| s == "--open-session");
     #[cfg(windows)]
     if args.len() > 1 {
         attach_console();
@@ -92,8 +146,10 @@ fn main() {
     // Anything else from a shell answers in the shell; only a bare launch opens the window.
     match args.get(1).map(String::as_str) {
         // Already open on this home: that window comes to the front.
-        None if control::raise_running() => return,
+        None if raise_existing() => return,
+        Some("--open-session") if session_launch && raise_existing() => return,
         None => {}
+        Some("--open-session") if session_launch => {}
         Some("-h" | "--help" | "help") => return print!("{HELP}"),
         Some("--skill") => return print!("{}", include_str!("SKILL.md")),
         Some("-V" | "--version" | "version") => return println!("herdr-app {}", env!("CARGO_PKG_VERSION")),
@@ -104,7 +160,11 @@ fn main() {
     }
 
     #[cfg(target_os = "macos")]
-    core_bin::fill_path();
+    let host = match session_host::claim(&session::current()) {
+        Ok(Some(host)) => host,
+        Ok(None) => return,
+        Err(error) => { eprintln!("herdr-app: {error:#}"); std::process::exit(1); }
+    };
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("HERDR_APP_LOG")
@@ -148,9 +208,11 @@ fn main() {
         eprintln!("herdr-app: cannot write {}: {e}", mods::app_dir().display());
     }
 
-    gpui_platform::application()
-        .with_assets(gpui_shell::AppAssets::new(mods::app_dir()))
-        .run(move |cx| {
+    let application = gpui_platform::application()
+        .with_assets(session_assets::SessionAssets::new(mods::app_dir()));
+    #[cfg(target_os = "macos")]
+    application.on_reopen(session_manager::reopen);
+    application.run(move |cx| {
             let fonts = settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
             if let Err(e) = cx.text_system().add_fonts(fonts) {
                 tracing::warn!("bundled fonts not loaded: {e:#}");
@@ -168,6 +230,7 @@ fn main() {
                             this.drain_documents(window, cx);
                             this.close_mods_now(deadline, window, cx);
                             place::save(window, cx);
+                            mods::finish_shared();
                         });
                     }
                 }
@@ -190,15 +253,21 @@ fn main() {
             if let Some(tx) = mods::request_sender() {
                 control::listen(tx);
             }
-            match core {
+            #[cfg(target_os = "macos")]
+            session_manager::prepare_profile();
+            let initial = match core {
                 Ok(core) => open_main(core, requests, cx),
                 Err(need) => setup::open(need, requests, cx),
-            }
+            };
+            #[cfg(target_os = "macos")]
+            session_manager::init(host, initial, cx);
+            #[cfg(not(target_os = "macos"))]
+            let _ = initial;
         });
 }
 
 /// The main window, on a connected core.
-pub fn open_main(core: std::sync::Arc<hc::Core>, requests: async_channel::Receiver<mods::Request>, cx: &mut App) {
+pub fn open_main(core: std::sync::Arc<hc::Core>, requests: async_channel::Receiver<mods::Request>, cx: &mut App) -> AnyWindowHandle {
             let (window_bounds, display_id) = place::initial(cx);
             let options = WindowOptions {
                 window_bounds: Some(window_bounds),
@@ -220,7 +289,17 @@ pub fn open_main(core: std::sync::Arc<hc::Core>, requests: async_channel::Receiv
                 app_id: Some(std::env::var("HERDR_APP_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "herdr-app".into())),
                 ..Default::default()
             };
-            cx.open_window(options, |window, cx| cx.new(|cx| window::AppWindow::new(core, requests, window, cx)))
+            let opened = cx.open_window(options, |window, cx| {
+                session_ui::install(window);
+                cx.new(|cx| {
+                    session_ui::observe_activation(window, cx);
+                    window::AppWindow::new(core, requests, window, cx)
+                })
+            })
                 .expect("cannot open the Herdr window");
             cx.activate(true);
+            let opened = opened.into();
+            #[cfg(target_os = "macos")]
+            session_manager::record(opened, cx);
+            opened
 }

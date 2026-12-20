@@ -32,7 +32,7 @@ pub struct Place {
     display: Option<String>,
 }
 
-thread_local! {
+crate::session::session_local! {
     /// The place now, as last seen; written to disk once it settles.
     static NOW: RefCell<Option<Place>> = RefCell::new(load());
 }
@@ -108,7 +108,7 @@ fn write(p: &Place) {
 pub fn changed(window: &Window, cx: &App) -> Option<Task<()>> {
     let p = note(window, cx)?;
     let ex = cx.background_executor().clone();
-    Some(cx.background_executor().spawn(async move {
+    Some(crate::session::background!(cx.background_executor(), async move {
         ex.timer(SETTLE).await;
         write(&p);
     }))
@@ -121,3 +121,6 @@ pub fn save(window: &Window, cx: &App) {
         write(&p);
     }
 }
+
+/// Reopening a closed profile reloads its saved configuration.
+pub fn reset_session() { NOW.remove_current(); }

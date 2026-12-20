@@ -118,7 +118,7 @@ pub async fn send(body: Value, shots: Vec<String>) -> Result<(), String> {
     let files = shots.iter().map(|s| shot_file(s)).collect::<Result<Vec<_>, _>>()?;
     let url = endpoint().ok_or("This build was made from source and doesn't send feedback. Use a release build.")?;
     let (tx, rx) = async_channel::bounded(1);
-    std::thread::spawn(move || {
+    crate::session::thread(move || {
         let result = post(&url, &body.to_string(), &files);
         if result.is_ok() { clear_shots(); }
         let _ = tx.send_blocking(result);

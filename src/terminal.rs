@@ -311,8 +311,8 @@ impl TerminalView {
         };
         let address = self.address.clone();
         // Replacing the task drops an attach still in flight for an older connection.
-        self._reader = Some(cx.spawn(async move |this, cx| {
-            let attached = cx.background_executor().spawn(async move { core.attach(&address, cols, rows, facts) }).await;
+        self._reader = Some(crate::session::spawn!(cx, async move |this, cx| {
+            let attached = crate::session::background!(cx.background_executor(), async move { core.attach(&address, cols, rows, facts) }).await;
             let Ok(Some(rx)) = this.update(cx, |this, cx| this.attached(attached, (cols, rows), announce_end, cx)) else {
                 return;
             };
@@ -505,7 +505,7 @@ impl TerminalView {
             c.len() == 1
         });
         if start {
-            cx.spawn(async |_, cx| {
+            crate::session::spawn!(cx, async |_, cx| {
                 cx.background_executor().timer(Duration::from_millis(33)).await;
                 for view in OUTPUT_CLOCK.with(|c| std::mem::take(&mut *c.borrow_mut())) {
                     let _ = view.update(cx, |_, cx| cx.notify());
@@ -556,10 +556,8 @@ impl TerminalView {
     /// paths there; `copies`: the local files were only for sending.
     fn put_there(&self, paths: Vec<std::path::PathBuf>, copies: bool, cx: &mut Context<Self>) {
         let addr = self.address.clone();
-        cx.spawn(async move |this, cx| {
-            let there = cx
-                .background_executor()
-                .spawn(async move {
+        crate::session::spawn!(cx, async move |this, cx| {
+            let there = crate::session::background!(cx.background_executor(), async move {
                     paths
                         .iter()
                         .filter_map(|p| {
@@ -716,7 +714,7 @@ impl TerminalView {
         if !self.search_open || self.search_query.is_empty() || self.search_task.is_some() {
             return;
         }
-        self.search_task = Some(cx.spawn(async move |this, cx| loop {
+        self.search_task = Some(crate::session::spawn!(cx, async move |this, cx| loop {
             let delay = this.update(cx, |this, cx| {
                 if !this.search_open {
                     return None;
@@ -903,7 +901,7 @@ impl TerminalView {
         self.selecting = true;
         self.selection_pointer = pos;
         self.select(Select::Press, pos, cx);
-        self.selection_scroll = Some(cx.spawn(async move |this, cx| {
+        self.selection_scroll = Some(crate::session::spawn!(cx, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(50)).await;
                 let keep = this.update(cx, |this, cx| {
